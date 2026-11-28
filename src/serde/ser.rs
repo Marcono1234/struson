@@ -1,6 +1,8 @@
 use std::fmt::Display;
 
-use crate::writer::{FiniteNumber, FloatingPointNumber, JsonNumberError, JsonWriter};
+use crate::writer::{
+    FiniteNumber, FloatingPointNumber, JsonNumberError, JsonWriter, StringValueWriter,
+};
 
 use serde_core::ser::{Impossible, Serialize, Serializer};
 use thiserror::Error;
@@ -317,6 +319,20 @@ impl<'s, 'a, W: JsonWriter + ?Sized> Serializer for &'s mut JsonWriterSerializer
 
     fn serialize_str(self, v: &str) -> Result<Self::Ok, Self::Error> {
         self.json_writer.string_value(v)?;
+        Ok(())
+    }
+
+    // Override the default impl of this method for better performance, streaming the written string value
+    fn collect_str<T: ?Sized + Display>(self, value: &T) -> Result<Self::Ok, Self::Error> {
+        let mut string_writer = self.json_writer.string_value_writer()?;
+        use std::io::Write as _;
+        // Note: A bit inconvenient that this has to use `write!` but apparently that is the 'proper'
+        // way currently? In stable Rust cannot currently obtain a `Formatter` for `std::io::Write`,
+        // and therefore cannot directly invoke `Display::fmt`
+        // TODO(rust): Maybe use `Formatter::new` once stable? See https://github.com/rust-lang/rust/issues/118117
+        //   But need a shim around the writer then which records errors, similar to how `std::io::Write::write_fmt` does it
+        write!(string_writer, "{value}")?;
+        string_writer.finish_value()?;
         Ok(())
     }
 
@@ -1090,7 +1106,7 @@ impl<W: JsonWriter + ?Sized> Serializer for &mut MapKeyStringSerializer<'_, W> {
 
 #[cfg(test)]
 mod tests {
-    use std::vec;
+    use std::{collections::VecDeque, io::Write, vec};
 
     use serde_core::{
         Serialize, Serializer,
@@ -1758,6 +1774,70 @@ mod tests {
         assert_serialized_cmp!(|s| s.serialize_str("\0"), "\"\\u0000\"");
 
         assert_serialized_cmp!(|s| s.serialize_str("\u{10FFFF}"), "\"\u{10FFFF}\"");
+    }
+
+    #[test]
+    fn collect_str() {
+        assert_serialized_cmp!(|s| s.collect_str(""), "\"\"");
+
+        assert_serialized_cmp!(|s| s.collect_str("test"), "\"test\"");
+
+        assert_serialized_cmp!(|s| s.collect_str("\0"), "\"\\u0000\"");
+
+        assert_serialized_cmp!(|s| s.collect_str("\u{10FFFF}"), "\"\u{10FFFF}\"");
+
+        /* Verify that `collect_str` streams the string value */
+        struct ExpectingWriter {
+            expected_pieces: VecDeque<&'static str>,
+        }
+        impl Write for ExpectingWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let buf_lossy = String::from_utf8_lossy(buf);
+                match self.expected_pieces.pop_front() {
+                    Some(expected) => assert_eq!(
+                        expected.as_bytes(),
+                        buf,
+                        "\n  expected (str): {expected}\n    actual (str): {buf_lossy}",
+                    ),
+                    None => panic!("did not expect any further pieces, got: {buf_lossy}"),
+                }
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        struct CustomDisplay;
+        impl Display for CustomDisplay {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("first")?;
+                f.write_str("second")?;
+                f.write_str("third \" with quote")?;
+                Ok(())
+            }
+        }
+
+        let mut writer = ExpectingWriter {
+            // How the pieces are handled (especially regarding escapes) is to some
+            // extent an implementation detail of JsonStreamWriter
+            // The important thing here is that the serializer actually uses the string writer
+            // and does not use `Display::to_string` to create a single String for the whole value
+            expected_pieces: VecDeque::from([
+                "\"",
+                "first",
+                "second",
+                "third ",
+                "\\\"",
+                " with quote",
+                "\"",
+            ]),
+        };
+        let mut json_writer = JsonStreamWriter::new(&mut writer);
+        let mut serializer = JsonWriterSerializer::new(&mut json_writer);
+        serializer.collect_str(&CustomDisplay).unwrap();
+        assert!(writer.expected_pieces.is_empty());
     }
 
     #[test]
