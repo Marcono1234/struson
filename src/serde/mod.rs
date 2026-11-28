@@ -106,3 +106,5 @@ mod de;
 pub use de::*;
 mod ser;
 pub use ser::*;
+mod number_str;
+pub use number_str::*;

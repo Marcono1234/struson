@@ -19,6 +19,7 @@ use thiserror::Error;
 use crate::{
     json_number::is_valid_json_number,
     reader::{JsonReader, ReaderError, ValueType},
+    serde::{JsonReaderNumberStrDeserializer, MapKeyAsNumberStrDeserializer, NUMBER_STR_TOKEN},
 };
 
 /// Error which occurred while deserializing a value
@@ -620,12 +621,18 @@ impl<'de, R: JsonReader + ?Sized> Deserializer<'de> for &mut JsonReaderDeseriali
     /// Hint that the `Deserialize` type is expecting a newtype struct
     ///
     /// This implementation simply calls [`Visitor::visit_newtype_struct`], the
-    /// given name is ignored.
+    /// given name is ignored. TODO update?
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
-        _name: &'static str,
+        name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
+        if name == NUMBER_STR_TOKEN {
+            return visitor.visit_newtype_struct(JsonReaderNumberStrDeserializer {
+                json_reader: self.json_reader,
+            });
+        }
+
         visitor.visit_newtype_struct(self)
     }
 
@@ -930,9 +937,13 @@ impl<'de> Deserializer<'de> for MapKeyDeserializer<'_> {
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
-        _name: &'static str,
+        name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
+        if name == NUMBER_STR_TOKEN {
+            return visitor.visit_newtype_struct(MapKeyAsNumberStrDeserializer { key: self.key });
+        }
+
         visitor.visit_newtype_struct(self)
     }
 

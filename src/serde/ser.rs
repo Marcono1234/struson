@@ -1,7 +1,8 @@
 use std::fmt::Display;
 
-use crate::writer::{
-    FiniteNumber, FloatingPointNumber, JsonNumberError, JsonWriter, StringValueWriter,
+use crate::{
+    serde::{JsonWriterNumberStrSerializer, NUMBER_STR_TOKEN},
+    writer::{FiniteNumber, FloatingPointNumber, JsonNumberError, JsonWriter, StringValueWriter},
 };
 
 use serde_core::ser::{Impossible, Serialize, Serializer};
@@ -154,7 +155,7 @@ impl<'a, W: JsonWriter + ?Sized> JsonWriterSerializer<'a, W> {
     }
 }
 
-fn map_number_err(e: JsonNumberError) -> SerializerError {
+pub(crate) fn map_number_err(e: JsonNumberError) -> SerializerError {
     match e {
         JsonNumberError::InvalidNumber { message } => SerializerError::InvalidNumber { message },
         JsonNumberError::IoError(e) => SerializerError::IoError(e),
@@ -400,12 +401,18 @@ impl<'s, 'a, W: JsonWriter + ?Sized> Serializer for &'s mut JsonWriterSerializer
 
     /// Serialize a newtype struct like `struct Millimeters(u8)`
     ///
-    /// This implementation just serializes the provided value, the given name is ignored.
+    /// This implementation just serializes the provided value, the given name is ignored. TODO update?
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
         self,
-        _name: &'static str,
+        name: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
+        if name == NUMBER_STR_TOKEN {
+            return value.serialize(JsonWriterNumberStrSerializer {
+                json_writer: self.json_writer,
+            });
+        }
+
         value.serialize(self)
     }
 

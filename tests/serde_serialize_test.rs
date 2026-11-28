@@ -1,9 +1,14 @@
 #![cfg(feature = "serde")]
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    str::FromStr,
+};
 
 use serde::Serialize;
+use serde_json::Number;
 use struson::{
+    reader::{JsonReader, JsonStreamReader, ReaderSettings},
     serde::JsonWriterSerializer,
     writer::{JsonStreamWriter, JsonWriter},
 };
@@ -181,4 +186,32 @@ fn serialize_conditional_skipped_field() {
     }
     assert_serialized(E::S { a: 1, b: Some(2) }, r#"{"S":{"a":1,"b":2}}"#);
     assert_serialized(E::S { a: 1, b: None }, r#"{"S":{"a":1}}"#);
+}
+
+// TODO: temp test
+#[test]
+fn test() -> Result<(), Box<dyn std::error::Error>> {
+    let number = Number::from_str("123").unwrap();
+    println!("{}", serde_json::to_string(&number)?);
+
+    let mut writer = JsonStreamWriter::new(Vec::new());
+    writer.serialize_value(&number)?;
+    println!("{}", String::from_utf8(writer.finish_document()?)?);
+
+    let number_str = &"123".repeat(1000);
+    let number: Number = serde_json::from_str(number_str)?;
+    println!("{number}");
+
+    let mut reader = JsonStreamReader::new_custom(
+        number_str.as_bytes(),
+        ReaderSettings {
+            restrict_number_values: false,
+            ..Default::default()
+        },
+    );
+    let number: Number = reader.deserialize_next()?;
+    reader.consume_trailing_whitespace()?;
+    println!("{number}");
+
+    Ok(())
 }
