@@ -1,7 +1,7 @@
 use std::fmt::Display;
 
 use crate::{
-    serde::{JsonWriterNumberStrSerializer, NUMBER_STR_TOKEN},
+    serde::number_str::{JsonWriterNumberStrSerializer, NUMBER_STR_TOKEN},
     writer::{FiniteNumber, FloatingPointNumber, JsonNumberError, JsonWriter, StringValueWriter},
 };
 
@@ -1031,6 +1031,7 @@ impl<W: JsonWriter + ?Sized> Serializer for &mut MapKeyStringSerializer<'_, W> {
         _name: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
+        // TODO comment: Intentionally not using number str serializer; user should just serialize number as String map key
         value.serialize(self)
     }
 
@@ -1113,7 +1114,7 @@ impl<W: JsonWriter + ?Sized> Serializer for &mut MapKeyStringSerializer<'_, W> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::VecDeque, io::Write, vec};
+    use std::{collections::VecDeque, io::Write};
 
     use serde_core::{
         Serialize, Serializer,

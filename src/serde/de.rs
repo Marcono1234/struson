@@ -19,7 +19,9 @@ use thiserror::Error;
 use crate::{
     json_number::is_valid_json_number,
     reader::{JsonReader, ReaderError, ValueType},
-    serde::{JsonReaderNumberStrDeserializer, MapKeyAsNumberStrDeserializer, NUMBER_STR_TOKEN},
+    serde::number_str::{
+        JsonReaderNumberStrDeserializer, MapKeyAsNumberStrDeserializer, NUMBER_STR_TOKEN,
+    },
 };
 
 /// Error which occurred while deserializing a value
@@ -627,6 +629,8 @@ impl<'de, R: JsonReader + ?Sized> Deserializer<'de> for &mut JsonReaderDeseriali
         name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
+        // TODO remove? see comment near JsonReaderNumberStrDeserializer
+        // TODO instead comment: Intentionally not using number str deserializer; user should just deserialize as String and then parse as number if desired
         if name == NUMBER_STR_TOKEN {
             return visitor.visit_newtype_struct(JsonReaderNumberStrDeserializer {
                 json_reader: self.json_reader,
