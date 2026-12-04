@@ -584,6 +584,7 @@ fn err_number_str_not_str<T>() -> Result<T, SerializerError> {
 pub(crate) struct JsonReaderNumberStrDeserializer<'a, R: JsonReader + ?Sized> {
     pub(crate) json_reader: &'a mut R,
 }
+
 impl<'de, R: JsonReader + ?Sized> Deserializer<'de> for JsonReaderNumberStrDeserializer<'_, R> {
     type Error = DeserializerError;
 
@@ -670,6 +671,37 @@ mod tests {
 
         match serialize(&FailingNumberStr) {
             Err(SerializerError::Custom { message }) => assert_eq!(message, "failing number str"),
+            r => panic!("unexpected result: {r:?}"),
+        }
+    }
+
+    /// Tests behavior when a custom `Serialize` uses `NUMBER_STR_TOKEN` and tries to serialize
+    /// unexpected data
+    #[test]
+    fn serialize_bogus() {
+        struct BogusSerialize<T: Serialize>(T);
+
+        // Custom `Serialize` which writes invalid data despite using Struson's `NUMBER_STR_TOKEN`
+        impl<T: Serialize> Serialize for BogusSerialize<T> {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_newtype_struct(NUMBER_STR_TOKEN, &self.0)
+            }
+        }
+
+        // Serialize something other than a string
+        match serialize(&BogusSerialize(true)) {
+            Err(SerializerError::InvalidNumber { message }) => {
+                assert_eq!(message, "number string can only be serialized as string")
+            }
+            r => panic!("unexpected result: {r:?}"),
+        }
+
+        // This actually matches the number str serialization logic, but the invalid number
+        // should be rejected nonetheless
+        match serialize(&BogusSerialize("invalid")) {
+            Err(SerializerError::InvalidNumber { message }) => {
+                assert_eq!(message, "invalid JSON number: invalid")
+            }
             r => panic!("unexpected result: {r:?}"),
         }
     }
@@ -779,6 +811,46 @@ mod tests {
 
         match deserialize::<FailingNumberStr>("1") {
             Err(DeserializerError::Custom { message }) => assert_eq!(message, "failing number str"),
+            r => panic!("unexpected result: {r:?}"),
+        }
+    }
+
+    /// Tests behavior when a custom `Deserialize` uses `NUMBER_STR_TOKEN` and tries to deserialize
+    /// unexpected data
+    #[test]
+    fn deserialize_bogus() {
+        #[derive(Debug)]
+        struct BogusDeserialize;
+
+        impl<'de> Deserialize<'de> for BogusDeserialize {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct BogusVisitor;
+
+                impl<'de> Visitor<'de> for BogusVisitor {
+                    type Value = BogusDeserialize;
+
+                    fn expecting(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+                        write!(formatter, "a newtype struct")
+                    }
+
+                    fn visit_newtype_struct<D: Deserializer<'de>>(
+                        self,
+                        deserializer: D,
+                    ) -> Result<Self::Value, D::Error> {
+                        // Call an unexpected deserializer method
+                        // Note: Does not matter which `visitor` is provided here
+                        deserializer.deserialize_bool(BogusVisitor)
+                    }
+                }
+
+                deserializer.deserialize_newtype_struct(NUMBER_STR_TOKEN, BogusVisitor)
+            }
+        }
+
+        match deserialize::<BogusDeserialize>("1") {
+            Err(DeserializerError::Custom { message }) => {
+                assert_eq!(message, "number string can only be deserialized as string")
+            }
             r => panic!("unexpected result: {r:?}"),
         }
     }
