@@ -1427,10 +1427,8 @@ impl<R: Read> JsonStreamReader<R> {
 }
 
 /// Internal trait for an optimized parsing implementation of [`IntegerNumber`]
-pub(crate) trait IntNumberImpl {
-    fn parse_number<R: Read>(json_reader: &mut JsonStreamReader<R>) -> Result<Self, ReaderError>
-    where
-        Self: Sized;
+pub(crate) trait IntNumberImpl: Sized {
+    fn parse_number<R: Read>(json_reader: &mut JsonStreamReader<R>) -> Result<Self, ReaderError>;
 }
 
 /*
@@ -1678,10 +1676,7 @@ macro_rules! impl_parse_int_types {
         impl IntNumberImpl for $unsigned_type {
             fn parse_number<R: Read>(
                 json_reader: &mut JsonStreamReader<R>,
-            ) -> Result<Self, ReaderError>
-            where
-                Self: Sized,
-            {
+            ) -> Result<Self, ReaderError> {
                 Self::parse_number_unsigned(json_reader, false)
             }
         }
@@ -1719,10 +1714,7 @@ macro_rules! impl_parse_int_types {
         impl IntNumberImpl for $signed_type {
             fn parse_number<R: Read>(
                 json_reader: &mut JsonStreamReader<R>,
-            ) -> Result<Self, ReaderError>
-            where
-                Self: Sized,
-            {
+            ) -> Result<Self, ReaderError> {
                 Self::parse_number_signed(json_reader)
             }
         }
@@ -2229,14 +2221,11 @@ mod tests {
         JsonStreamReader::new(json.as_bytes())
     }
 
-    trait IterAssert: IntoIterator
+    trait IterAssert: IntoIterator + Sized
     where
         Self::Item: Display,
     {
-        fn assert_all<A: FnMut(&Self::Item) -> TestResult>(self, mut assert: A)
-        where
-            Self: Sized,
-        {
+        fn assert_all<A: FnMut(&Self::Item) -> TestResult>(self, mut assert: A) {
             for t in self.into_iter() {
                 let result = assert(&t);
                 if let Err(error) = result {
