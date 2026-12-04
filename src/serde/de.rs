@@ -621,14 +621,14 @@ impl<'de, R: JsonReader + ?Sized> Deserializer<'de> for &mut JsonReaderDeseriali
     /// Hint that the `Deserialize` type is expecting a newtype struct
     ///
     /// This implementation simply calls [`Visitor::visit_newtype_struct`], the
-    /// given name is ignored. TODO update?
+    /// given name is ignored.
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
         name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        // TODO remove? see comment near JsonReaderNumberStrDeserializer
-        // TODO instead comment: Intentionally not using number str deserializer; user should just deserialize as String and then parse as number if desired
+        // Note: This `name` check is an implementation detail, it is intentionally not
+        // documented in the API doc
         if name == NUMBER_STR_TOKEN {
             return visitor.visit_newtype_struct(JsonReaderNumberStrDeserializer {
                 json_reader: self.json_reader,

@@ -401,12 +401,14 @@ impl<'s, 'a, W: JsonWriter + ?Sized> Serializer for &'s mut JsonWriterSerializer
 
     /// Serialize a newtype struct like `struct Millimeters(u8)`
     ///
-    /// This implementation just serializes the provided value, the given name is ignored. TODO update?
+    /// This implementation just serializes the provided value, the given name is ignored.
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
         self,
         name: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
+        // Note: This `name` check is an implementation detail, it is intentionally not
+        // documented in the API doc
         if name == NUMBER_STR_TOKEN {
             return value.serialize(JsonWriterNumberStrSerializer {
                 json_writer: self.json_writer,
