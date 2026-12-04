@@ -106,3 +106,6 @@ mod de;
 pub use de::*;
 mod ser;
 pub use ser::*;
+
+// Don't re-export this, keep it under the separate module name
+pub mod number_str;

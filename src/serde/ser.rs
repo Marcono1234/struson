@@ -1,7 +1,8 @@
 use std::fmt::Display;
 
-use crate::writer::{
-    FiniteNumber, FloatingPointNumber, JsonNumberError, JsonWriter, StringValueWriter,
+use crate::{
+    serde::number_str::{JsonWriterNumberStrSerializer, NUMBER_STR_TOKEN},
+    writer::{FiniteNumber, FloatingPointNumber, JsonNumberError, JsonWriter, StringValueWriter},
 };
 
 use serde_core::ser::{Impossible, Serialize, Serializer};
@@ -154,7 +155,7 @@ impl<'a, W: JsonWriter + ?Sized> JsonWriterSerializer<'a, W> {
     }
 }
 
-fn map_number_err(e: JsonNumberError) -> SerializerError {
+pub(crate) fn map_number_err(e: JsonNumberError) -> SerializerError {
     match e {
         JsonNumberError::InvalidNumber { message } => SerializerError::InvalidNumber { message },
         JsonNumberError::IoError(e) => SerializerError::IoError(e),
@@ -403,9 +404,17 @@ impl<'s, 'a, W: JsonWriter + ?Sized> Serializer for &'s mut JsonWriterSerializer
     /// This implementation just serializes the provided value, the given name is ignored.
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
         self,
-        _name: &'static str,
+        name: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
+        // Note: This `name` check is an implementation detail, it is intentionally not
+        // documented in the API doc
+        if name == NUMBER_STR_TOKEN {
+            return value.serialize(JsonWriterNumberStrSerializer {
+                json_writer: self.json_writer,
+            });
+        }
+
         value.serialize(self)
     }
 
@@ -1024,6 +1033,9 @@ impl<W: JsonWriter + ?Sized> Serializer for &mut MapKeyStringSerializer<'_, W> {
         _name: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
+        // Don't support serializing number str as key here (checking for `name == NUMBER_STR_TOKEN`),
+        // not worth the additional complexity, user can themselves convert number to str and then serialize as key
+
         value.serialize(self)
     }
 
@@ -1106,7 +1118,7 @@ impl<W: JsonWriter + ?Sized> Serializer for &mut MapKeyStringSerializer<'_, W> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::VecDeque, io::Write, vec};
+    use std::{collections::VecDeque, io::Write};
 
     use serde_core::{
         Serialize, Serializer,
