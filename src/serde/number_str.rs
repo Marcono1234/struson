@@ -1,165 +1,245 @@
-//! TODO doc: only works in combination with Struson Serde integration, not with other Serde Serializer and Deserializer implementations
-//! TODO doc: experimental
-//! TODO doc: use case: preserving number format / reading and writing with arbitrary precision
-//! TODO doc: don't use Struson Serde integration only for this purpose; can directly use `JsonReader::next_number_as_str` and `JsonWriter::number_value_from_string`
-//! TODO: If this module is kept re-exported, then this doc here will not be seen by user
+//! Supports serializing and deserializing the string representation of JSON numbers
+//!
+//! ----
+//!
+//! **🔬 Experimental**\
+//! This module is currently experimental. Please share your feedback in [this discussion](TODO).
+//!
+//! ----
+//!
+//! This module provides traits for serializing JSON numbers based on their string representation
+//! and deserializing JSON numbers from their string representation, preserving the the original
+//! number format and supporting arbitrarily precise numbers.
+//!
+//! Serialization:
+//! - [`SerializeAsNumberStr`]
+//!
+//! Deserialization:
+//! - [`DeserializeFromNumberStr`] (for borrowed `str`)
+//! - [`DeserializeFromNumberString`] (for owned `String`)
+//!
+//! **Important:**
+//! - This module only works in combination with Struson's Serde integration
+//!   (e.g. methods [`JsonWriter::serialize_value`] or [`JsonReader::deserialize_next`]),
+//!   it does not work with any other Serde implementation
+//! - This module is only intended for use cases where the Serde integration is already used;
+//!   otherwise when using `JsonWriter` or `JsonReader`, their methods [`JsonWriter::number_value_from_string`]
+//!   and [`JsonReader::next_number_as_str`] can be used instead
 
 use std::{fmt::Formatter, marker::PhantomData};
 
 use serde_core::{
-    de::{Deserialize, Deserializer, Visitor},
+    de::{Deserializer, Visitor},
     forward_to_deserialize_any,
     ser::{Impossible, Serialize, Serializer},
 };
 
 use crate::{
-    json_number::is_valid_json_number,
     reader::JsonReader,
     serde::{DeserializerError, SerializerError, map_number_err},
     writer::JsonWriter,
 };
 
-/// TODO (doc): newtype struct name unique enough to avoid collisions with user code; similar to serde_json's special tokens
+/// 'Token' identifying a number str
+///
+/// Used as `name` for [`Serializer::serialize_newtype_struct`] and [`Deserializer::deserialize_newtype_struct`]
+/// within Struson's Serde integration to indicate special handling for 'number as string'.
+/// This is similar to serde_json's approach for `arbitrary_precision` and `raw_value`.
+///
+/// The token is hopefully unique enough to avoid accidental collision with user-defined `name`
+/// values.
 pub(crate) const NUMBER_STR_TOKEN: &str = "$struson::private::NumberStr";
 
-// Note: In theory could make this just `NumberStr` and then for deserialization require that `'a == 'de`
-// (and expect that visitor method `visit_borrowed_str` is called), however Struson
-// itself does not support deserializing borrowed str with lifetime `'de`, so there would
-// be not value in supporting this
-
-/// Serialize the string representation of a JSON number
+/// Serialize a value as string representation of a JSON number
 ///
-/// `SerializeNumberStr` can either directly be used during serialization (e.g. by
-/// declaring it as struct field type), see the example below, or a user-defined type with
-/// a custom `Serialize` implementation can be used which delegates to `SerializeNumberStr`.
+/// The number string is obtained from [`as_number_str`](Self::as_number_str).
+/// When implementing this trait it is necessary to separately implement Serde
+/// [`Serialize`] as well (a blanket impl is not possible due to Rust's 'orphan rule'),
+/// however that `Serialize` implementation can simply delegate to the default
+/// [`serialize`](Self::serialize) method of this trait here. See the examples
+/// below for details.
 ///
 /// # Examples
 /// ```
 /// # use struson::writer::*;
-/// # use struson::serde::*;
+/// # use struson::serde::number_str::*;
+/// # use serde::*;
+/// struct MyNumberStr(String);
+///
+/// impl SerializeAsNumberStr for MyNumberStr {
+///     fn as_number_str<E: serde_core::ser::Error>(&self) -> Result<&str, E> {
+///         Ok(&self.0)
+///     }
+/// }
+///
+/// // This boilerplate code is always the same, just need to replace `for MyNumberStr`
+/// impl Serialize for MyNumberStr {
+///     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+///         SerializeAsNumberStr::serialize(self, serializer)
+///     }
+/// }
+///
 /// let mut writer = Vec::<u8>::new();
 /// let mut json_writer = JsonStreamWriter::new(&mut writer);
 /// let numbers = vec![
-///     SerializeNumberStr::new("1.0").unwrap(),
-///     SerializeNumberStr::new("2.3e4").unwrap(),
+///     MyNumberStr("1.00".to_owned()),
+///     MyNumberStr("2.3e4".to_owned()),
 /// ];
 /// json_writer.serialize_value(&numbers)?;
 /// json_writer.finish_document()?;
 ///
 /// let json = String::from_utf8(writer)?;
-/// assert_eq!(json, "[1.0,2.3e4]");
+/// assert_eq!(json, "[1.00,2.3e4]");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Debug)]
-pub struct SerializeNumberStr<'a>(
-    /// The number string
-    &'a str,
-);
-impl<'a> SerializeNumberStr<'a> {
-    /// Creates a new `SerializeNumberStr`
+pub trait SerializeAsNumberStr {
+    /// Obtains the number string to be serialized
     ///
-    /// Returns `None` if the given number string is not a valid JSON number.
-    pub fn new(number_str: &'a str) -> Option<Self> {
-        // Note: This validation is duplicated, here and when writing using `JsonWriter::number_value_from_string`,
-        // however that is probably fine for now; the check here allows failing fast, and the check for
-        // `number_value_from_string` is needed (instead of omitting it with something similar to `TransferredNumber`)
-        // because otherwise the user could write custom a `Serialize` which pretends to be Struson's `SerializeNumberStr`
-        // (using same token) but actually writes invalid JSON number
-        if is_valid_json_number(number_str) {
-            Some(Self(number_str))
-        } else {
-            None
-        }
-    }
-}
+    /// May return `Err` if obtaining the number string fails, for example
+    /// when deriving it from another value.
+    fn as_number_str<E: serde_core::ser::Error>(&self) -> Result<&str, E>;
 
-impl Serialize for SerializeNumberStr<'_> {
+    /// Serializes the number string
+    ///
+    /// The default implementation first obtains the number string using
+    /// [`as_number_str`](Self::as_number_str) and then serializes it in a
+    /// Struson-specific way. The default implementation should not be
+    /// overridden.
+    ///
+    /// The Serde `Serialize::serialize` implementation should delegate to this method:
+    /// ```
+    /// # use struson::serde::number_str::*;
+    /// # use serde::*;
+    /// # #[expect(unused)]
+    /// # struct MyStruct(String);
+    /// # impl SerializeAsNumberStr for MyStruct {
+    /// #     fn as_number_str<E: serde_core::ser::Error>(&self) -> Result<&str, E> {
+    /// #         Ok(&self.0)
+    /// #     }
+    /// # }
+    /// // This boilerplate code is always the same, just need to replace `for MyStruct`
+    /// impl Serialize for MyStruct {
+    ///     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    ///         SerializeAsNumberStr::serialize(self, serializer)
+    ///     }
+    /// }
+    /// ```
+    /*
+     * Note: Instead of this method would ideally have a blanket impl:
+     * `impl<T> Serialize for T where T: SerializeAsNumberStr + ?Sized`
+     * but that is unfortunately not possible due to Rust's orphan rule
+     */
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_newtype_struct(NUMBER_STR_TOKEN, self.0)
+        let number_str = self.as_number_str()?;
+        serializer.serialize_newtype_struct(NUMBER_STR_TOKEN, number_str)
     }
 }
 
-// Note: Could simplify this deserialization implementation by responding to `deserialize_newtype_struct`
-// call directly with `visit_str` / `visit_string` (instead of `visit_newtype_struct`), but not
-// sure if that would be considered Serde API misuse, and the caller could then not specify
-// anymore whether they prefer a `&str` or a `String` (by calling `deserialize_str` / `deserialize_string`)
-//   On the other hand Serde has the `forward_to_deserialize_any!` macro which is intended
-//   for cases where the deserializer ignores the visitor hint, so probably would not be Serde API misuse
+/*
+ * Note: The deserialization implementation here is a bit complex and verbose.
+ * Could simplify it by responding to `deserialize_newtype_struct` call directly with
+ * `visit_str` / `visit_string` (instead of `visit_newtype_struct`), but:
+ * - not sure if that would be considered Serde API misuse
+ *   (maybe not, Serde's `forward_to_deserialize_any!` behaves the same way, ignoring the visitor hint)
+ * - the caller cannot specify anymore whether they prefer `&str` or `String`
+ *   (by calling `deserialize_str` / `deserialize_string`)
+ */
 
-// TODO: Not sure if this support for deserializing as `&str` is really worth it; maybe the
-// performance difference compared to deserializing as `String` is not so big (or there is no
-// difference at all)
-
-/// Converts a number string `str` to a user-defined type `T`.
+/// Deserialize a value from the string representation of a JSON number (as `str`)
 ///
-/// Used by [`DeserializeNumberStr`].
-pub trait NumberStrConverter<T> {
-    /// Converts the number string
-    fn convert<E: serde_core::de::Error>(number_str: &str) -> Result<T, E>;
-}
-
-/// Deserialize the string representation of a JSON number as `str`
+/// If the number string is needed as owned `String`, prefer [`DeserializeFromNumberString`].
 ///
-/// The `str` is converted to a user-defined type `T` using the converter `C`.
-/// If the number string is needed as owned `String`, prefer [`DeserializeNumberString`].
-///
-/// `DeserializeNumberStr` can either directly be used during deserialization (e.g. by
-/// declaring it as struct field type) or a user-defined type with a custom `Deserialize`
-/// implementation can be used which delegates to `DeserializeNumberStr`, see the example
-/// below.\
-/// After deserialization the number string is available in [field `0`](Self::0) of this
-/// struct.
+/// The deserialized number string is provided to [`from_number_str`](Self::from_number_str)
+/// which then creates an instance of `Self`.
+/// When implementing this trait it is necessary to separately implement Serde
+/// [`Deserialize`](serde_core::de::Deserialize) as well (a blanket impl is not possible due to Rust's 'orphan rule'),
+/// however that `Deserialize` implementation can simply delegate to the default
+/// [`deserialize`](Self::deserialize) method of this trait here. See the examples
+/// below for details.
 ///
 /// # Examples
 /// Let's assume during deserialization you only want to determine whether a JSON number
-/// has a decimal separator, ignoring the number value.
+/// is negative, ignoring the number value.
 ///
 /// ```
 /// # use struson::reader::*;
-/// # use struson::serde::*;
+/// # use struson::serde::number_str::*;
 /// # use serde::*;
-/// struct IsDecimalConverter;
-/// impl NumberStrConverter<bool> for IsDecimalConverter {
-///     fn convert<E: serde_core::de::Error>(number_str: &str) -> Result<bool, E> {
-///         Ok(number_str.contains('.'))
-///     }
-/// }
-///
 /// #[derive(Debug, PartialEq)]
-/// struct IsDecimal(bool);
-/// impl<'de> Deserialize<'de> for IsDecimal {
-///     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-///         let converted =
-///             DeserializeNumberStr::<bool, IsDecimalConverter>::deserialize(deserializer)?;
-///         Ok(IsDecimal(converted.0))
+/// struct IsNegative(bool);
+///
+/// impl DeserializeFromNumberStr for IsNegative {
+///     fn from_number_str<E: serde_core::de::Error>(number_str: &str) -> Result<Self, E> {
+///         Ok(Self(number_str.starts_with('-')))
 ///     }
 /// }
 ///
-/// let mut json_reader = JsonStreamReader::new("[1, 2.3]".as_bytes());
-/// let are_decimals: Vec<IsDecimal> = json_reader.deserialize_next()?;
-/// assert_eq!(are_decimals, vec![IsDecimal(false), IsDecimal(true)]);
+/// // This boilerplate code is always the same, just need to replace `for IsNegative`
+/// impl<'de> Deserialize<'de> for IsNegative {
+///     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+///         DeserializeFromNumberStr::deserialize(deserializer)
+///     }
+/// }
+///
+/// let mut json_reader = JsonStreamReader::new("[-1, 2, -0, 3]".as_bytes());
+/// let numbers: Vec<IsNegative> = json_reader.deserialize_next()?;
+/// assert_eq!(
+///     numbers,
+///     vec![
+///         IsNegative(true),
+///         IsNegative(false),
+///         IsNegative(true),
+///         IsNegative(false),
+///     ]
+/// );
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[non_exhaustive] // prevent construction by user (currently redundant due to the private `PhantomData` field)
-#[derive(Debug)]
-// TODO: This `PhantomData` usage here feels rather hacky, but is needed to allow using
-// generic type param `H`; is there a better way to solve this?
-//   Alternatively could add `&mut self` to `NumberStrHandler::handle` and then make
-//   the handler a field of this `Deserialize` and then use `Deserialize::deserialize_in_place`?
-//   Other alternative: Add a trait `FromNumberStr` (or similar) and require `T: FromNumberStr`,
-//   but maybe inconvenient because due to Rust's 'orphan rule' user cannot impl trait for external
-//   types (e.g. `bool`) and would need newtype wrapper
-pub struct DeserializeNumberStr<T, C: NumberStrConverter<T>>(
-    /// The deserialized number string
-    pub T,
-    PhantomData<C>,
-);
+pub trait DeserializeFromNumberStr: Sized {
+    /// Creates an instance of `Self` from the deserialized number string
+    ///
+    /// May return `Err` if the implementation enforces additional restrictions
+    /// on the number, for example that it has to match a certain pattern.
+    fn from_number_str<E: serde_core::de::Error>(number_str: &str) -> Result<Self, E>;
 
-impl<'de, T, C: NumberStrConverter<T>> Deserialize<'de> for DeserializeNumberStr<T, C> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct NewtypeStructVisitor<T, C: NumberStrConverter<T>>(PhantomData<T>, PhantomData<C>);
-        impl<'de, T, C: NumberStrConverter<T>> Visitor<'de> for NewtypeStructVisitor<T, C> {
-            type Value = T;
+    /// Deserializes this value from a number string
+    ///
+    /// The default implementation first deserializes the number string in
+    /// a Struson-specific way and then passes it to [`from_number_str`](Self::from_number_str).
+    /// The default implementation should not be overridden.
+    ///
+    /// The Serde `Deserialize::deserialize` implementation should delegate to this method:
+    /// ```
+    /// # use struson::serde::number_str::*;
+    /// # use serde::*;
+    /// # #[expect(unused)]
+    /// # struct MyStruct(String);
+    /// # impl DeserializeFromNumberStr for MyStruct {
+    /// #     fn from_number_str<E: serde_core::de::Error>(number_str: &str) -> Result<Self, E> {
+    /// #         Ok(Self(number_str.to_owned()))
+    /// #     }
+    /// # }
+    /// // This boilerplate code is always the same, just need to replace `for MyStruct`
+    /// impl<'de> Deserialize<'de> for MyStruct {
+    ///     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    ///         DeserializeFromNumberStr::deserialize(deserializer)
+    ///     }
+    /// }
+    /// ```
+    /*
+     * Note: Instead of this method would ideally have a blanket impl
+     * `impl<'de, T> Deserialize<'de> for T where T: DeserializeFromNumberStr`
+     * but that is unfortunately not possible due to Rust's orphan rule
+     *
+     * Note: Lifetime `'de` it declared for this method instead of for the complete trait
+     * (unlike Serde's `Deserialize`); that is probably fine though? (otherwise there seem
+     * to be lifetime issues with the default impl of this method?)
+     * Also Struson does not support `Visitor::visit_borrowed_str` and borrowing data
+     * with lifetime `'de`, so probably does not matter either way.
+     */
+    fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NewtypeStructVisitor<N: DeserializeFromNumberStr>(PhantomData<N>);
+        impl<'de, N: DeserializeFromNumberStr> Visitor<'de> for NewtypeStructVisitor<N> {
+            type Value = N;
 
             fn expecting(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
                 write!(formatter, "a newtype struct")
@@ -169,9 +249,9 @@ impl<'de, T, C: NumberStrConverter<T>> Deserialize<'de> for DeserializeNumberStr
                 self,
                 deserializer: D,
             ) -> Result<Self::Value, D::Error> {
-                struct StrVisitor<T, C: NumberStrConverter<T>>(PhantomData<T>, PhantomData<C>);
-                impl<'de, T, C: NumberStrConverter<T>> Visitor<'de> for StrVisitor<T, C> {
-                    type Value = T;
+                struct StrVisitor<N: DeserializeFromNumberStr>(PhantomData<N>);
+                impl<'de, N: DeserializeFromNumberStr> Visitor<'de> for StrVisitor<N> {
+                    type Value = N;
 
                     fn expecting(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
                         write!(formatter, "a str")
@@ -181,69 +261,107 @@ impl<'de, T, C: NumberStrConverter<T>> Deserialize<'de> for DeserializeNumberStr
                         self,
                         v: &str,
                     ) -> Result<Self::Value, E> {
-                        C::convert(v)
+                        N::from_number_str(v)
                     }
                 }
-                deserializer.deserialize_str(StrVisitor(PhantomData::<T>, PhantomData::<C>))
+                deserializer.deserialize_str(StrVisitor(PhantomData))
             }
         }
 
-        deserializer
-            .deserialize_newtype_struct(
-                NUMBER_STR_TOKEN,
-                NewtypeStructVisitor(PhantomData::<T>, PhantomData::<C>),
-            )
-            .map(|value| DeserializeNumberStr(value, PhantomData))
+        deserializer.deserialize_newtype_struct(NUMBER_STR_TOKEN, NewtypeStructVisitor(PhantomData))
     }
 }
 
-// TODO: prevent construction of `DeserializeNumberString` by user? but does not matter that much because it is only for
-//   for deserialization, so invalid number str would only cause issues for user's own code but not Struson
-//   Could use `#[non_exhaustive]` to prevent construction?
-
-/// Deserialize the string representation of a JSON number as `String`
+/// Deserialize a value from the string representation of a JSON number (as `String`)
 ///
-/// If the number string is needed only as borrowed `str`, prefer [`DeserializeNumberStr`].
+/// If the number string is only needed as borrowed `str`, prefer [`DeserializeFromNumberStr`].
 ///
-/// `DeserializeNumberString` can either directly be used during deserialization (e.g. by
-/// declaring it as struct field type) or a user-defined type with a custom `Deserialize`
-/// implementation can be used which delegates to `DeserializeNumberString`, see the example
-/// below.\
-/// After deserialization the number string is available in [field `0`](Self::0) of this
-/// struct.
+/// The deserialized number string is provided to [`from_number_str`](Self::from_number_str)
+/// which then creates an instance of `Self`.
+/// When implementing this trait it is necessary to separately implement Serde
+/// [`Deserialize`](serde_core::de::Deserialize) as well (a blanket impl is not possible due to Rust's 'orphan rule'),
+/// however that `Deserialize` implementation can simply delegate to the default
+/// [`deserialize`](Self::deserialize) method of this trait here. See the examples
+/// below for details.
 ///
 /// # Examples
 /// ```
 /// # use struson::reader::*;
-/// # use struson::serde::*;
+/// # use struson::serde::number_str::*;
 /// # use serde::*;
 /// #[derive(Debug, PartialEq)]
 /// struct MyNumberStr(String);
-/// impl<'de> Deserialize<'de> for MyNumberStr {
-///     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-///         let number_str = DeserializeNumberString::deserialize(deserializer)?;
-///         Ok(MyNumberStr(number_str.0))
+///
+/// impl DeserializeFromNumberString for MyNumberStr {
+///     fn from_number_str<E: serde_core::de::Error>(number_str: String) -> Result<Self, E> {
+///         Ok(Self(number_str))
 ///     }
 /// }
 ///
-/// let mut json_reader = JsonStreamReader::new("[1.0, 2.3e4]".as_bytes());
+/// // This boilerplate code is always the same, just need to replace `for MyNumberStr`
+/// impl<'de> Deserialize<'de> for MyNumberStr {
+///     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+///         DeserializeFromNumberString::deserialize(deserializer)
+///     }
+/// }
+///
+/// let mut json_reader = JsonStreamReader::new("[1.00, 2.3e4]".as_bytes());
 /// let numbers: Vec<MyNumberStr> = json_reader.deserialize_next()?;
-/// assert_eq!(numbers, vec![MyNumberStr("1.0".to_owned()), MyNumberStr("2.3e4".to_owned())]);
+/// assert_eq!(
+///     numbers,
+///     vec![
+///         MyNumberStr("1.00".to_owned()),
+///         MyNumberStr("2.3e4".to_owned()),
+///     ]
+/// );
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[non_exhaustive] // prevent construction by user
-#[derive(Debug)]
-// TODO: Convert this to a `NumberString(String)` struct instead, which supports both serialization and deserialization?
-//   Useful when users directly use this struct, instead of using their own one
-pub struct DeserializeNumberString(
-    /// The deserialized number string
-    pub String,
-);
-impl<'de> Deserialize<'de> for DeserializeNumberString {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct NewtypeStructVisitor;
-        impl<'de> Visitor<'de> for NewtypeStructVisitor {
-            type Value = String;
+pub trait DeserializeFromNumberString: Sized {
+    /// Creates an instance of `Self` from the deserialized number string
+    ///
+    /// May return `Err` if the implementation enforces additional restrictions
+    /// on the number, for example that it has to match a certain pattern.
+    fn from_number_str<E: serde_core::de::Error>(number_str: String) -> Result<Self, E>;
+
+    /// Deserializes this value from a number string
+    ///
+    /// The default implementation first deserializes the number string in
+    /// a Struson-specific way and then passes it to [`from_number_str`](Self::from_number_str).
+    /// The default implementation should not be overridden.
+    ///
+    /// The Serde `Deserialize::deserialize` implementation should delegate to this method:
+    /// ```
+    /// # use struson::serde::number_str::*;
+    /// # use serde::*;
+    /// # #[expect(unused)]
+    /// # struct MyStruct(String);
+    /// # impl DeserializeFromNumberString for MyStruct {
+    /// #     fn from_number_str<E: serde_core::de::Error>(number_str: String) -> Result<Self, E> {
+    /// #         Ok(Self(number_str.to_owned()))
+    /// #     }
+    /// # }
+    /// // This boilerplate code is always the same, just need to replace `for MyStruct`
+    /// impl<'de> Deserialize<'de> for MyStruct {
+    ///     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    ///         DeserializeFromNumberString::deserialize(deserializer)
+    ///     }
+    /// }
+    /// ```
+    /*
+     * Note: Instead of this method would ideally have a blanket impl
+     * `impl<'de, T> Deserialize<'de> for T where T: DeserializeFromNumberString`
+     * but that is unfortunately not possible due to Rust's orphan rule
+     *
+     * Note: Lifetime `'de` it declared for this method instead of for the complete trait
+     * (unlike Serde's `Deserialize`); that is probably fine though? (otherwise there seem
+     * to be lifetime issues with the default impl of this method?)
+     * Also Struson does not support `Visitor::visit_borrowed_str` and borrowing data
+     * with lifetime `'de`, so probably does not matter either way.
+     */
+    fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NewtypeStructVisitor<N: DeserializeFromNumberString>(PhantomData<N>);
+        impl<'de, N: DeserializeFromNumberString> Visitor<'de> for NewtypeStructVisitor<N> {
+            type Value = N;
 
             fn expecting(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
                 write!(formatter, "a newtype struct")
@@ -253,13 +371,35 @@ impl<'de> Deserialize<'de> for DeserializeNumberString {
                 self,
                 deserializer: D,
             ) -> Result<Self::Value, D::Error> {
-                String::deserialize(deserializer)
+                struct StrVisitor<N: DeserializeFromNumberString>(PhantomData<N>);
+                impl<'de, N: DeserializeFromNumberString> Visitor<'de> for StrVisitor<N> {
+                    type Value = N;
+
+                    fn expecting(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+                        write!(formatter, "a str")
+                    }
+
+                    fn visit_string<E: serde_core::de::Error>(
+                        self,
+                        v: String,
+                    ) -> Result<Self::Value, E> {
+                        N::from_number_str(v)
+                    }
+
+                    // Note: The Struson implementation should never call `visit_str` (instead of `visit_string`)
+                    // when `deserialize_string` was used for number str; but for completeness handle this nonetheless
+                    fn visit_str<E: serde_core::de::Error>(
+                        self,
+                        v: &str,
+                    ) -> Result<Self::Value, E> {
+                        N::from_number_str(v.to_owned())
+                    }
+                }
+                deserializer.deserialize_string(StrVisitor(PhantomData))
             }
         }
 
-        deserializer
-            .deserialize_newtype_struct(NUMBER_STR_TOKEN, NewtypeStructVisitor)
-            .map(DeserializeNumberString)
+        deserializer.deserialize_newtype_struct(NUMBER_STR_TOKEN, NewtypeStructVisitor(PhantomData))
     }
 }
 
@@ -283,6 +423,8 @@ impl<W: JsonWriter + ?Sized> Serializer for JsonWriterNumberStrSerializer<'_, W>
     // Caller code is part of internal Struson implementation (defined above), so only
     // have to support what is actually used
     fn serialize_str(self, v: &str) -> Result<Self::Ok, Self::Error> {
+        // Note: Don't perform any optimizations here skipping validation (like `TransferredNumber`)
+        // because the value might not be a valid JSON number
         self.json_writer
             .number_value_from_string(v)
             .map_err(map_number_err)
@@ -468,43 +610,176 @@ impl<'de, R: JsonReader + ?Sized> Deserializer<'de> for JsonReaderNumberStrDeser
     }
 }
 
-// TODO: Supporting this for map keys is not worth it? User can just deserialize as `String`?
-#[derive(Debug)]
-pub(crate) struct MapKeyAsNumberStrDeserializer<'a> {
-    pub(crate) key: &'a str,
-}
-impl<'de> Deserializer<'de> for MapKeyAsNumberStrDeserializer<'_> {
-    type Error = DeserializerError;
+// Mainly covers cases not covered by the doc tests
+#[cfg(test)]
+mod tests {
+    use serde_core::Deserialize;
 
-    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        if is_valid_json_number(self.key) {
-            visitor.visit_str(self.key)
-        } else {
-            Err(DeserializerError::InvalidNumber {
-                message: format!("invalid number: {}", self.key),
-            })
+    use super::*;
+    use crate::{
+        reader::{JsonStreamReader, ReaderErrorKind, ValueType},
+        writer::JsonStreamWriter,
+    };
+
+    fn serialize(s: &impl Serialize) -> Result<String, SerializerError> {
+        let mut json_writer = JsonStreamWriter::new(Vec::new());
+        json_writer.serialize_value(&s)?;
+        let json = String::from_utf8(json_writer.finish_document().unwrap()).unwrap();
+        Ok(json)
+    }
+
+    #[test]
+    fn serialize_rejects_invalid_numbers() {
+        struct MyNumberStr(&'static str);
+
+        impl SerializeAsNumberStr for MyNumberStr {
+            fn as_number_str<E: serde_core::ser::Error>(&self) -> Result<&str, E> {
+                Ok(self.0)
+            }
+        }
+
+        impl Serialize for MyNumberStr {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                SerializeAsNumberStr::serialize(self, serializer)
+            }
+        }
+
+        match serialize(&MyNumberStr("invalid")) {
+            Err(SerializerError::InvalidNumber { message }) => {
+                assert_eq!(message, "invalid JSON number: invalid")
+            }
+            r => panic!("unexpected result: {r:?}"),
         }
     }
 
-    fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        // Let the caller convert the `&str` to `String` if they really needed it
-        self.deserialize_str(visitor)
+    #[test]
+    fn serialize_propagates_error() {
+        struct FailingNumberStr;
+
+        impl SerializeAsNumberStr for FailingNumberStr {
+            fn as_number_str<E: serde_core::ser::Error>(&self) -> Result<&str, E> {
+                Err(E::custom("failing number str"))
+            }
+        }
+
+        impl Serialize for FailingNumberStr {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                SerializeAsNumberStr::serialize(self, serializer)
+            }
+        }
+
+        match serialize(&FailingNumberStr) {
+            Err(SerializerError::Custom { message }) => assert_eq!(message, "failing number str"),
+            r => panic!("unexpected result: {r:?}"),
+        }
     }
 
-    fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Self::Error> {
-        // Caller code is part of internal Struson implementation (defined above), so only
-        // have to support what is actually used
-        Err(DeserializerError::Custom {
-            message: "number string can only be deserialized as string".to_owned(),
-        })
+    fn deserialize<'de, D: Deserialize<'de>>(json: &str) -> Result<D, DeserializerError> {
+        let mut json_reader = JsonStreamReader::new(json.as_bytes());
+        json_reader.deserialize_next()
     }
 
-    forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char
-        bytes byte_buf option unit unit_struct newtype_struct seq tuple
-        tuple_struct map struct enum identifier ignored_any
+    #[test]
+    fn deserialize_str_fails_wrong_value_type() {
+        #[derive(Debug)]
+        struct MyNumberStr;
+
+        impl DeserializeFromNumberStr for MyNumberStr {
+            fn from_number_str<E: serde_core::de::Error>(_number_str: &str) -> Result<Self, E> {
+                unreachable!("should not be called")
+            }
+        }
+
+        impl<'de> Deserialize<'de> for MyNumberStr {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                DeserializeFromNumberStr::deserialize(deserializer)
+            }
+        }
+
+        match deserialize::<MyNumberStr>("true") {
+            Err(DeserializerError::ReaderError(err)) => match err.kind() {
+                ReaderErrorKind::UnexpectedValueType {
+                    expected: ValueType::Number,
+                    actual: ValueType::Boolean,
+                } => {}
+                _ => panic!("unexpected error: {err:?}"),
+            },
+            r => panic!("unexpected result: {r:?}"),
+        }
+    }
+
+    #[test]
+    fn deserialize_string_fails_wrong_value_type() {
+        #[derive(Debug)]
+        struct MyNumberStr;
+
+        impl DeserializeFromNumberString for MyNumberStr {
+            fn from_number_str<E: serde_core::de::Error>(_number_str: String) -> Result<Self, E> {
+                unreachable!("should not be called")
+            }
+        }
+
+        impl<'de> Deserialize<'de> for MyNumberStr {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                DeserializeFromNumberString::deserialize(deserializer)
+            }
+        }
+
+        match deserialize::<MyNumberStr>("true") {
+            Err(DeserializerError::ReaderError(err)) => match err.kind() {
+                ReaderErrorKind::UnexpectedValueType {
+                    expected: ValueType::Number,
+                    actual: ValueType::Boolean,
+                } => {}
+                _ => panic!("unexpected error: {err:?}"),
+            },
+            r => panic!("unexpected result: {r:?}"),
+        }
+    }
+
+    #[test]
+    fn deserialize_str_propagates_error() {
+        #[derive(Debug)]
+        struct FailingNumberStr;
+
+        impl DeserializeFromNumberStr for FailingNumberStr {
+            fn from_number_str<E: serde_core::de::Error>(_number_str: &str) -> Result<Self, E> {
+                Err(E::custom("failing number str"))
+            }
+        }
+
+        impl<'de> Deserialize<'de> for FailingNumberStr {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                DeserializeFromNumberStr::deserialize(deserializer)
+            }
+        }
+
+        match deserialize::<FailingNumberStr>("1") {
+            Err(DeserializerError::Custom { message }) => assert_eq!(message, "failing number str"),
+            r => panic!("unexpected result: {r:?}"),
+        }
+    }
+
+    #[test]
+    fn deserialize_string_propagates_error() {
+        #[derive(Debug)]
+        struct FailingNumberStr;
+
+        impl DeserializeFromNumberString for FailingNumberStr {
+            fn from_number_str<E: serde_core::de::Error>(_number_str: String) -> Result<Self, E> {
+                Err(E::custom("failing number str"))
+            }
+        }
+
+        impl<'de> Deserialize<'de> for FailingNumberStr {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                DeserializeFromNumberString::deserialize(deserializer)
+            }
+        }
+
+        match deserialize::<FailingNumberStr>("1") {
+            Err(DeserializerError::Custom { message }) => assert_eq!(message, "failing number str"),
+            r => panic!("unexpected result: {r:?}"),
+        }
     }
 }
-
-// TODO test: serializer rejects invalid numbers (but have to create struct directly without `new` to match release behavior)
-// TODO test: deserializer fails if JSON value is string instead of number

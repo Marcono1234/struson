@@ -19,9 +19,7 @@ use thiserror::Error;
 use crate::{
     json_number::is_valid_json_number,
     reader::{JsonReader, ReaderError, ValueType},
-    serde::number_str::{
-        JsonReaderNumberStrDeserializer, MapKeyAsNumberStrDeserializer, NUMBER_STR_TOKEN,
-    },
+    serde::number_str::{JsonReaderNumberStrDeserializer, NUMBER_STR_TOKEN},
 };
 
 /// Error which occurred while deserializing a value
@@ -941,12 +939,12 @@ impl<'de> Deserializer<'de> for MapKeyDeserializer<'_> {
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
-        name: &'static str,
+        _name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        if name == NUMBER_STR_TOKEN {
-            return visitor.visit_newtype_struct(MapKeyAsNumberStrDeserializer { key: self.key });
-        }
+        // Don't support deserializing key as number str here (checking for `name == NUMBER_STR_TOKEN`),
+        // not worth the additional complexity, user can themselves deserialize the key and then treat
+        // as number str (and validate that it is a valid number)
 
         visitor.visit_newtype_struct(self)
     }

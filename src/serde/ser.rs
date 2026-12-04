@@ -1031,7 +1031,9 @@ impl<W: JsonWriter + ?Sized> Serializer for &mut MapKeyStringSerializer<'_, W> {
         _name: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
-        // TODO comment: Intentionally not using number str serializer; user should just serialize number as String map key
+        // Don't support serializing number str as key here (checking for `name == NUMBER_STR_TOKEN`),
+        // not worth the additional complexity, user can themselves convert number to str and then serialize as key
+
         value.serialize(self)
     }
 
