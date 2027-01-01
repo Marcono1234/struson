@@ -81,7 +81,7 @@ jobs:
           git tag -a "v${{ steps.get-new-version.outputs.VERSION }}" -m "Release ${{ steps.get-new-version.outputs.VERSION }}"
 
       - name: Install cargo-make
-        uses: taiki-e/install-action@9114bf4d891761788c546334fd37538eae1bf8b3  #v2.87.16
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df  #v2.91.4
         with:
           tool: cargo-make@0.37.24
 
